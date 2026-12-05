@@ -139,8 +139,9 @@ async function fetchEvents() {
       const url = new URL(settings.scriptUrl);
       url.searchParams.set("token", settings.token);
       url.searchParams.set("limit", "1000");
+      url.searchParams.set("_t", Date.now());
 
-      const res = await fetch(url.toString(), { cache: "no-store" });
+      const res = await fetch(url.toString());
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.status !== "ok") throw new Error(data.message || "API error");
