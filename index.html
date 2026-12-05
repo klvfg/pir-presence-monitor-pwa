@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="PIR Monitor" />
+  <title>PIR Presence Monitor</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-dot" id="connectionDot" title="Connection status"></span>
+        <h1>PIR Monitor</h1>
+      </div>
+      <div class="top-actions">
+        <button id="refreshBtn" class="icon-btn" aria-label="Refresh data" title="Refresh">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+        <button id="settingsBtn" class="icon-btn" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+      <div id="setupBanner" class="banner hidden">
+        <span>Configure your Google Apps Script URL &amp; Token to load live data.</span>
+        <button id="openSetupBtn" class="btn-small">Setup</button>
+      </div>
+
+      <section class="card status-card" id="statusCard">
+        <div class="status-header">
+          <span class="status-pill" id="statusPill">Checking...</span>
+          <span class="device-tag" id="deviceTag">—</span>
+        </div>
+        <div class="status-main">
+          <p class="label">Last Trigger Time</p>
+          <h2 class="trigger-time" id="lastTriggerTime">—</h2>
+          <p class="relative-time" id="lastTriggerRelative">Waiting for data</p>
+        </div>
+        <div class="status-footer">
+          <span id="lastUpdated">Last synced: —</span>
+          <span id="totalToday">Today: 0 triggers</span>
+        </div>
+      </section>
+
+      <section class="card chart-card">
+        <div class="card-header">
+          <h3>Trigger History</h3>
+          <div class="range-tabs" role="tablist">
+            <button class="range-tab active" data-range="today">Today</button>
+            <button class="range-tab" data-range="7d">7 Days</button>
+            <button class="range-tab" data-range="30d">30 Days</button>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="historyChart"></canvas>
+        </div>
+      </section>
+
+      <section class="card events-card">
+        <div class="card-header">
+          <h3>Recent Events</h3>
+          <span class="muted" id="eventCount">0 events</span>
+        </div>
+        <ul class="event-list" id="eventList">
+          <li class="empty-state">No events loaded yet.</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-backdrop" id="modalBackdrop"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="settingsTitle">Connection Settings</h2>
+        <button id="closeSettingsBtn" class="icon-btn" aria-label="Close settings">&times;</button>
+      </div>
+      <form id="settingsForm" class="settings-form">
+        <label>
+          <span>Google Apps Script Web App URL</span>
+          <input type="url" id="scriptUrlInput" placeholder="https://script.google.com/macros/s/.../exec" required />
+        </label>
+        <label>
+          <span>Secret Token (SECRET_TOKEN)</span>
+          <input type="password" id="tokenInput" placeholder="Matches config.h token" required />
+        </label>
+        <div class="form-row">
+          <label>
+            <span>Occupied Timeout (min)</span>
+            <input type="number" id="timeoutInput" min="1" max="120" value="5" required />
+          </label>
+          <label>
+            <span>Auto-Refresh (sec)</span>
+            <input type="number" id="refreshIntervalInput" min="5" max="300" value="15" required />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="demoModeBtn" class="btn-secondary">Preview Demo Data</button>
+          <button type="submit" class="btn-primary">Save &amp; Connect</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</body>
+</html>
