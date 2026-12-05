@@ -1,0 +1,380 @@
+const STORAGE_KEY = "pir_monitor_settings_v1";
+
+const DEFAULT_SETTINGS = {
+  scriptUrl: "",
+  token: "",
+  timeoutMin: 5,
+  refreshSec: 15,
+  demoMode: false
+};
+
+let settings = loadSettings();
+let allEvents = [];
+let currentRange = "today";
+let chartInstance = null;
+let refreshTimer = null;
+
+// DOM Elements
+const connectionDot = document.getElementById("connectionDot");
+const refreshBtn = document.getElementById("refreshBtn");
+const settingsBtn = document.getElementById("settingsBtn");
+const setupBanner = document.getElementById("setupBanner");
+const openSetupBtn = document.getElementById("openSetupBtn");
+const statusPill = document.getElementById("statusPill");
+const deviceTag = document.getElementById("deviceTag");
+const lastTriggerTimeEl = document.getElementById("lastTriggerTime");
+const lastTriggerRelativeEl = document.getElementById("lastTriggerRelative");
+const lastUpdatedEl = document.getElementById("lastUpdated");
+const totalTodayEl = document.getElementById("totalToday");
+const eventCountEl = document.getElementById("eventCount");
+const eventListEl = document.getElementById("eventList");
+const rangeTabs = document.querySelectorAll(".range-tab");
+
+// Modal Elements
+const settingsModal = document.getElementById("settingsModal");
+const modalBackdrop = document.getElementById("modalBackdrop");
+const closeSettingsBtn = document.getElementById("closeSettingsBtn");
+const settingsForm = document.getElementById("settingsForm");
+const scriptUrlInput = document.getElementById("scriptUrlInput");
+const tokenInput = document.getElementById("tokenInput");
+const timeoutInput = document.getElementById("timeoutInput");
+const refreshIntervalInput = document.getElementById("refreshIntervalInput");
+const demoModeBtn = document.getElementById("demoModeBtn");
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettings(newSettings) {
+  settings = { ...DEFAULT_SETTINGS, ...newSettings };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+}
+
+function registerServiceWorker() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch((err) => {
+      console.warn("SW registration failed:", err);
+    });
+  }
+}
+
+function openSettings() {
+  scriptUrlInput.value = settings.scriptUrl || "";
+  tokenInput.value = settings.token || "";
+  timeoutInput.value = settings.timeoutMin || 5;
+  refreshIntervalInput.value = settings.refreshSec || 15;
+  settingsModal.classList.remove("hidden");
+}
+
+function closeSettings() {
+  settingsModal.classList.add("hidden");
+}
+
+function formatRelativeTime(date) {
+  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  if (diffSec < 10) return "Just now";
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ${diffMin % 60}m ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  return `${diffDays}d ago`;
+}
+
+function formatDateTime(date) {
+  return date.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  });
+}
+
+function generateDemoEvents() {
+  const now = Date.now();
+  const events = [];
+  for (let i = 0; i < 65; i++) {
+    const offsetMin = Math.floor(Math.random() * 60 * 24 * 10);
+    const ts = new Date(now - offsetMin * 60 * 1000);
+    events.push({
+      timestamp: ts.toISOString(),
+      device: "ESP32C3_OFFICE",
+      event: "PIR_TRIGGER",
+      event_id: `DEMO-${i}`
+    });
+  }
+  events.push({
+    timestamp: new Date(now - 2 * 60 * 1000).toISOString(),
+    device: "ESP32C3_OFFICE",
+    event: "PIR_TRIGGER",
+    event_id: "DEMO-RECENT"
+  });
+  return events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+}
+
+async function fetchEvents() {
+  if (!settings.demoMode && (!settings.scriptUrl || !settings.token)) {
+    setupBanner.classList.remove("hidden");
+    connectionDot.className = "brand-dot";
+    statusPill.textContent = "Not Configured";
+    statusPill.className = "status-pill";
+    return;
+  }
+
+  setupBanner.classList.add("hidden");
+  refreshBtn.classList.add("spinning");
+
+  try {
+    if (settings.demoMode) {
+      allEvents = generateDemoEvents();
+      connectionDot.className = "brand-dot online";
+    } else {
+      const url = new URL(settings.scriptUrl);
+      url.searchParams.set("token", settings.token);
+      url.searchParams.set("limit", "1000");
+
+      const res = await fetch(url.toString(), { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.status !== "ok") throw new Error(data.message || "API error");
+
+      allEvents = Array.isArray(data.events) ? data.events : [];
+      connectionDot.className = "brand-dot online";
+    }
+
+    renderAll();
+    lastUpdatedEl.textContent = `Last synced: ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+  } catch (err) {
+    console.error("Fetch failed:", err);
+    connectionDot.className = "brand-dot error";
+    lastTriggerRelativeEl.textContent = `Sync error: ${err.message}`;
+  } finally {
+    refreshBtn.classList.remove("spinning");
+  }
+}
+
+function renderAll() {
+  renderStatus();
+  renderChart();
+  renderEventList();
+}
+
+function renderStatus() {
+  const triggers = allEvents.filter((e) => e.event === "PIR_TRIGGER");
+  const latestEvent = allEvents[0];
+  const latestTrigger = triggers[0];
+
+  if (!latestTrigger) {
+    statusPill.textContent = "Clear · No Data";
+    statusPill.className = "status-pill";
+    deviceTag.textContent = "—";
+    lastTriggerTimeEl.textContent = "No triggers yet";
+    lastTriggerRelativeEl.textContent = "Waiting for motion";
+    totalTodayEl.textContent = "Today: 0 triggers";
+    return;
+  }
+
+  const triggerDate = new Date(latestTrigger.timestamp);
+  const timeoutMs = (settings.timeoutMin || 5) * 60 * 1000;
+  const isWithinTimeout = Date.now() - triggerDate.getTime() <= timeoutMs;
+  const isCleared = latestEvent && latestEvent.event === "PIR_CLEAR";
+  const isOccupied = !isCleared && isWithinTimeout;
+
+  statusPill.textContent = isOccupied ? "Occupied · Motion Detected" : "Clear · No Motion";
+  statusPill.className = isOccupied ? "status-pill occupied" : "status-pill";
+  deviceTag.textContent = latestTrigger.device || "ESP32-C3";
+
+  lastTriggerTimeEl.textContent = formatDateTime(triggerDate);
+  lastTriggerRelativeEl.textContent = formatRelativeTime(triggerDate);
+
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayCount = triggers.filter((e) => new Date(e.timestamp) >= startOfToday).length;
+  totalTodayEl.textContent = `Today: ${todayCount} trigger${todayCount === 1 ? "" : "s"}`;
+}
+
+function buildChartData(range) {
+  const triggers = allEvents.filter((e) => e.event === "PIR_TRIGGER");
+  const now = new Date();
+
+  if (range === "today") {
+    const labels = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`);
+    const counts = new Array(24).fill(0);
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+
+    triggers.forEach((e) => {
+      const d = new Date(e.timestamp);
+      if (d >= startOfToday) {
+        counts[d.getHours()]++;
+      }
+    });
+    return { labels, counts };
+  }
+
+  const days = range === "7d" ? 7 : 30;
+  const labels = [];
+  const counts = [];
+  const dayMap = new Map();
+
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(now.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString([], { month: "short", day: "numeric" });
+    labels.push(label);
+    dayMap.set(key, 0);
+  }
+
+  triggers.forEach((e) => {
+    const key = new Date(e.timestamp).toISOString().slice(0, 10);
+    if (dayMap.has(key)) {
+      dayMap.set(key, dayMap.get(key) + 1);
+    }
+  });
+
+  for (const val of dayMap.values()) {
+    counts.push(val);
+  }
+
+  return { labels, counts };
+}
+
+function renderChart() {
+  if (typeof Chart === "undefined") return;
+  const { labels, counts } = buildChartData(currentRange);
+  const ctx = document.getElementById("historyChart").getContext("2d");
+
+  if (chartInstance) {
+    chartInstance.data.labels = labels;
+    chartInstance.data.datasets[0].data = counts;
+    chartInstance.update();
+    return;
+  }
+
+  chartInstance = new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [
+        {
+          label: "Triggers",
+          data: counts,
+          backgroundColor: "rgba(56, 189, 248, 0.75)",
+          borderRadius: 6,
+          borderSkipped: false
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false }
+      },
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: { color: "#94a3b8", maxRotation: 0, autoSkip: true, maxTicksLimit: 8 }
+        },
+        y: {
+          beginAtZero: true,
+          ticks: { color: "#94a3b8", precision: 0 },
+          grid: { color: "rgba(148, 163, 184, 0.12)" }
+        }
+      }
+    }
+  });
+}
+
+function renderEventList() {
+  const recent = allEvents.slice(0, 50);
+  eventCountEl.textContent = `${allEvents.length} event${allEvents.length === 1 ? "" : "s"}`;
+
+  if (recent.length === 0) {
+    eventListEl.innerHTML = `<li class="empty-state">No events recorded yet.</li>`;
+    return;
+  }
+
+  eventListEl.innerHTML = recent
+    .map((ev) => {
+      const d = new Date(ev.timestamp);
+      const isClear = ev.event === "PIR_CLEAR";
+      return `
+        <li class="event-item">
+          <div class="event-left">
+            <span class="event-badge ${isClear ? "clear" : ""}"></span>
+            <div>
+              <div class="event-name">${ev.event}</div>
+              <div class="event-device">${ev.device}</div>
+            </div>
+          </div>
+          <div class="event-time">
+            <div>${formatDateTime(d)}</div>
+            <div>${formatRelativeTime(d)}</div>
+          </div>
+        </li>
+      `;
+    })
+    .join("");
+}
+
+function startAutoRefresh() {
+  if (refreshTimer) clearInterval(refreshTimer);
+  const intervalMs = Math.max(5, settings.refreshSec || 15) * 1000;
+  refreshTimer = setInterval(fetchEvents, intervalMs);
+}
+
+// Event Listeners
+refreshBtn.addEventListener("click", fetchEvents);
+settingsBtn.addEventListener("click", openSettings);
+openSetupBtn.addEventListener("click", openSettings);
+closeSettingsBtn.addEventListener("click", closeSettings);
+modalBackdrop.addEventListener("click", closeSettings);
+
+rangeTabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    rangeTabs.forEach((t) => t.classList.remove("active"));
+    tab.classList.add("active");
+    currentRange = tab.dataset.range;
+    renderChart();
+  });
+});
+
+settingsForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  saveSettings({
+    scriptUrl: scriptUrlInput.value.trim(),
+    token: tokenInput.value.trim(),
+    timeoutMin: parseInt(timeoutInput.value, 10) || 5,
+    refreshSec: parseInt(refreshIntervalInput.value, 10) || 15,
+    demoMode: false
+  });
+  closeSettings();
+  startAutoRefresh();
+  fetchEvents();
+});
+
+demoModeBtn.addEventListener("click", () => {
+  saveSettings({
+    ...settings,
+    timeoutMin: parseInt(timeoutInput.value, 10) || 5,
+    refreshSec: parseInt(refreshIntervalInput.value, 10) || 15,
+    demoMode: true
+  });
+  closeSettings();
+  startAutoRefresh();
+  fetchEvents();
+});
+
+// Init
+registerServiceWorker();
+startAutoRefresh();
+fetchEvents();
