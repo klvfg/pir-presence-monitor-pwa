@@ -110,6 +110,7 @@ function generateDemoEvents() {
       event_id: `DEMO-${i}`
     });
   }
+  // Add a recent trigger 2 minutes ago
   events.push({
     timestamp: new Date(now - 2 * 60 * 1000).toISOString(),
     device: "ESP32C3_OFFICE",
@@ -206,7 +207,11 @@ function buildChartData(range) {
   const now = new Date();
 
   if (range === "today") {
-    const labels = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`);
+    const labels = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0"));
+    const tooltipLabels = Array.from({ length: 24 }, (_, h) => {
+      const hh = String(h).padStart(2, "0");
+      return `Today ${hh}:00 – ${hh}:59`;
+    });
     const counts = new Array(24).fill(0);
     const startOfToday = new Date(now);
     startOfToday.setHours(0, 0, 0, 0);
@@ -217,11 +222,45 @@ function buildChartData(range) {
         counts[d.getHours()]++;
       }
     });
-    return { labels, counts };
+    return { labels, tooltipLabels, counts, hourly: true };
+  }
+
+  if (range === "48h") {
+    const labels = [];
+    const tooltipLabels = [];
+    const counts = [];
+    const hourMap = new Map();
+
+    const currentHour = new Date(now);
+    currentHour.setMinutes(0, 0, 0);
+
+    for (let i = 47; i >= 0; i--) {
+      const d = new Date(currentHour.getTime() - i * 3600 * 1000);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}`;
+      const hh = String(d.getHours()).padStart(2, "0");
+      const dayStr = d.toLocaleDateString([], { month: "short", day: "numeric" });
+      labels.push(d.getHours() === 0 ? dayStr : hh);
+      tooltipLabels.push(`${dayStr} ${hh}:00 – ${hh}:59`);
+      hourMap.set(key, 0);
+    }
+
+    triggers.forEach((e) => {
+      const d = new Date(e.timestamp);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}`;
+      if (hourMap.has(key)) {
+        hourMap.set(key, hourMap.get(key) + 1);
+      }
+    });
+
+    for (const val of hourMap.values()) {
+      counts.push(val);
+    }
+    return { labels, tooltipLabels, counts, hourly: false };
   }
 
   const days = range === "7d" ? 7 : 30;
   const labels = [];
+  const tooltipLabels = [];
   const counts = [];
   const dayMap = new Map();
 
@@ -231,6 +270,7 @@ function buildChartData(range) {
     const key = d.toISOString().slice(0, 10);
     const label = d.toLocaleDateString([], { month: "short", day: "numeric" });
     labels.push(label);
+    tooltipLabels.push(label);
     dayMap.set(key, 0);
   }
 
@@ -245,17 +285,23 @@ function buildChartData(range) {
     counts.push(val);
   }
 
-  return { labels, counts };
+  return { labels, tooltipLabels, counts, hourly: false };
 }
 
 function renderChart() {
   if (typeof Chart === "undefined") return;
-  const { labels, counts } = buildChartData(currentRange);
+  const { labels, tooltipLabels, counts, hourly } = buildChartData(currentRange);
   const ctx = document.getElementById("historyChart").getContext("2d");
+
+  const xTickConfig = hourly
+    ? { color: "#94a3b8", maxRotation: 0, autoSkip: false, font: { size: 10 } }
+    : { color: "#94a3b8", maxRotation: 0, autoSkip: true, maxTicksLimit: 10, font: { size: 11 } };
 
   if (chartInstance) {
     chartInstance.data.labels = labels;
     chartInstance.data.datasets[0].data = counts;
+    chartInstance.options.scales.x.ticks = xTickConfig;
+    chartInstance.options.plugins.tooltip.callbacks.title = (items) => tooltipLabels[items[0].dataIndex] || items[0].label;
     chartInstance.update();
     return;
   }
@@ -269,7 +315,7 @@ function renderChart() {
           label: "Triggers",
           data: counts,
           backgroundColor: "rgba(56, 189, 248, 0.75)",
-          borderRadius: 6,
+          borderRadius: 4,
           borderSkipped: false
         }
       ]
@@ -278,12 +324,17 @@ function renderChart() {
       responsive: true,
       maintainAspectRatio: false,
       plugins: {
-        legend: { display: false }
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: (items) => tooltipLabels[items[0].dataIndex] || items[0].label
+          }
+        }
       },
       scales: {
         x: {
           grid: { display: false },
-          ticks: { color: "#94a3b8", maxRotation: 0, autoSkip: true, maxTicksLimit: 8 }
+          ticks: xTickConfig
         },
         y: {
           beginAtZero: true,
