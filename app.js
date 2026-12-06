@@ -10,9 +10,13 @@ const DEFAULT_SETTINGS = {
 
 let settings = loadSettings();
 let allEvents = [];
+let deviceSlides = ["ALL"];
+let selectedDevice = "ALL";
+let lastSyncedText = "Last synced: —";
 let currentRange = "today";
 let chartInstance = null;
 let refreshTimer = null;
+let scrollDebounceTimer = null;
 
 // DOM Elements
 const connectionDot = document.getElementById("connectionDot");
@@ -20,12 +24,8 @@ const refreshBtn = document.getElementById("refreshBtn");
 const settingsBtn = document.getElementById("settingsBtn");
 const setupBanner = document.getElementById("setupBanner");
 const openSetupBtn = document.getElementById("openSetupBtn");
-const statusPill = document.getElementById("statusPill");
-const deviceTag = document.getElementById("deviceTag");
-const lastTriggerTimeEl = document.getElementById("lastTriggerTime");
-const lastTriggerRelativeEl = document.getElementById("lastTriggerRelative");
-const lastUpdatedEl = document.getElementById("lastUpdated");
-const totalTodayEl = document.getElementById("totalToday");
+const statusCarousel = document.getElementById("statusCarousel");
+const carouselDots = document.getElementById("carouselDots");
 const eventCountEl = document.getElementById("eventCount");
 const eventListEl = document.getElementById("eventList");
 const rangeTabs = document.querySelectorAll(".range-tab");
@@ -100,17 +100,17 @@ function formatDateTime(date) {
 function generateDemoEvents() {
   const now = Date.now();
   const events = [];
+  const devices = ["ESP32C3_OFFICE", "ESP32C3_HALLWAY"];
   for (let i = 0; i < 65; i++) {
     const offsetMin = Math.floor(Math.random() * 60 * 24 * 10);
     const ts = new Date(now - offsetMin * 60 * 1000);
     events.push({
       timestamp: ts.toISOString(),
-      device: "ESP32C3_OFFICE",
+      device: devices[i % devices.length],
       event: "PIR_TRIGGER",
       event_id: `DEMO-${i}`
     });
   }
-  // Add a recent trigger 2 minutes ago
   events.push({
     timestamp: new Date(now - 2 * 60 * 1000).toISOString(),
     device: "ESP32C3_OFFICE",
@@ -124,8 +124,7 @@ async function fetchEvents() {
   if (!settings.demoMode && (!settings.scriptUrl || !settings.token)) {
     setupBanner.classList.remove("hidden");
     connectionDot.className = "brand-dot";
-    statusPill.textContent = "Not Configured";
-    statusPill.className = "status-pill";
+    renderErrorSlide("Not Configured", "Waiting for setup");
     return;
   }
 
@@ -151,36 +150,74 @@ async function fetchEvents() {
       connectionDot.className = "brand-dot online";
     }
 
+    lastSyncedText = `Last synced: ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
     renderAll();
-    lastUpdatedEl.textContent = `Last synced: ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
   } catch (err) {
     console.error("Fetch failed:", err);
     connectionDot.className = "brand-dot error";
-    lastTriggerRelativeEl.textContent = `Sync error: ${err.message}`;
+    renderErrorSlide("Sync Error", `Sync error: ${err.message}`);
   } finally {
     refreshBtn.classList.remove("spinning");
   }
 }
 
+function getFilteredEvents() {
+  if (selectedDevice === "ALL") return allEvents;
+  return allEvents.filter((e) => e.device === selectedDevice);
+}
+
+function renderErrorSlide(pillText, detailText) {
+  statusCarousel.innerHTML = `
+    <div class="card status-card status-slide">
+      <div class="status-header">
+        <span class="status-pill">${pillText}</span>
+        <span class="device-tag">—</span>
+      </div>
+      <div class="status-main">
+        <p class="label">Last Trigger Time</p>
+        <h2 class="trigger-time">—</h2>
+        <p class="relative-time">${detailText}</p>
+      </div>
+      <div class="status-footer">
+        <span>${lastSyncedText}</span>
+        <span>Today: 0 triggers</span>
+      </div>
+    </div>
+  `;
+  carouselDots.innerHTML = "";
+}
+
 function renderAll() {
-  renderStatus();
+  renderStatusCarousel();
   renderChart();
   renderEventList();
 }
 
-function renderStatus() {
-  const triggers = allEvents.filter((e) => e.event === "PIR_TRIGGER");
-  const latestEvent = allEvents[0];
+function buildSlideHtml(deviceKey) {
+  const events = deviceKey === "ALL" ? allEvents : allEvents.filter((e) => e.device === deviceKey);
+  const triggers = events.filter((e) => e.event === "PIR_TRIGGER");
+  const latestEvent = events[0];
   const latestTrigger = triggers[0];
+  const tagLabel = deviceKey === "ALL" ? "All Devices" : deviceKey;
 
   if (!latestTrigger) {
-    statusPill.textContent = "Clear · No Data";
-    statusPill.className = "status-pill";
-    deviceTag.textContent = "—";
-    lastTriggerTimeEl.textContent = "No triggers yet";
-    lastTriggerRelativeEl.textContent = "Waiting for motion";
-    totalTodayEl.textContent = "Today: 0 triggers";
-    return;
+    return `
+      <div class="card status-card status-slide" data-device="${deviceKey}">
+        <div class="status-header">
+          <span class="status-pill">Clear · No Data</span>
+          <span class="device-tag">${tagLabel}</span>
+        </div>
+        <div class="status-main">
+          <p class="label">Last Trigger Time</p>
+          <h2 class="trigger-time">No triggers yet</h2>
+          <p class="relative-time">Waiting for motion</p>
+        </div>
+        <div class="status-footer">
+          <span>${lastSyncedText}</span>
+          <span>Today: 0 triggers</span>
+        </div>
+      </div>
+    `;
   }
 
   const triggerDate = new Date(latestTrigger.timestamp);
@@ -189,21 +226,66 @@ function renderStatus() {
   const isCleared = latestEvent && latestEvent.event === "PIR_CLEAR";
   const isOccupied = !isCleared && isWithinTimeout;
 
-  statusPill.textContent = isOccupied ? "Occupied · Motion Detected" : "Clear · No Motion";
-  statusPill.className = isOccupied ? "status-pill occupied" : "status-pill";
-  deviceTag.textContent = latestTrigger.device || "ESP32-C3";
-
-  lastTriggerTimeEl.textContent = formatDateTime(triggerDate);
-  lastTriggerRelativeEl.textContent = formatRelativeTime(triggerDate);
-
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
   const todayCount = triggers.filter((e) => new Date(e.timestamp) >= startOfToday).length;
-  totalTodayEl.textContent = `Today: ${todayCount} trigger${todayCount === 1 ? "" : "s"}`;
+  const footerTag = deviceKey === "ALL" && latestTrigger.device ? `All · ${latestTrigger.device}` : tagLabel;
+
+  return `
+    <div class="card status-card status-slide" data-device="${deviceKey}">
+      <div class="status-header">
+        <span class="status-pill ${isOccupied ? "occupied" : ""}">${isOccupied ? "Occupied · Motion Detected" : "Clear · No Motion"}</span>
+        <span class="device-tag">${footerTag}</span>
+      </div>
+      <div class="status-main">
+        <p class="label">Last Trigger Time</p>
+        <h2 class="trigger-time">${formatDateTime(triggerDate)}</h2>
+        <p class="relative-time">${formatRelativeTime(triggerDate)}</p>
+      </div>
+      <div class="status-footer">
+        <span>${lastSyncedText}</span>
+        <span>Today: ${todayCount} trigger${todayCount === 1 ? "" : "s"}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderStatusCarousel() {
+  const uniqueDevices = [...new Set(allEvents.map((e) => e.device).filter(Boolean))];
+  deviceSlides = uniqueDevices.length > 1 ? ["ALL", ...uniqueDevices] : (uniqueDevices.length === 1 ? [uniqueDevices[0]] : ["ALL"]);
+
+  if (!deviceSlides.includes(selectedDevice)) {
+    selectedDevice = deviceSlides[0];
+  }
+
+  statusCarousel.innerHTML = deviceSlides.map(buildSlideHtml).join("");
+
+  if (deviceSlides.length > 1) {
+    carouselDots.innerHTML = deviceSlides
+      .map((dev, idx) => `<button type="button" class="carousel-dot ${dev === selectedDevice ? "active" : ""}" data-index="${idx}" aria-label="Show ${dev === "ALL" ? "All Devices" : dev}"></button>`)
+      .join("");
+
+    carouselDots.querySelectorAll(".carousel-dot").forEach((dot) => {
+      dot.addEventListener("click", () => {
+        const idx = parseInt(dot.dataset.index, 10);
+        const slideWidth = statusCarousel.clientWidth;
+        statusCarousel.scrollTo({ left: idx * (slideWidth + 12), behavior: "smooth" });
+      });
+    });
+  } else {
+    carouselDots.innerHTML = "";
+  }
+
+  const activeIdx = deviceSlides.indexOf(selectedDevice);
+  if (activeIdx > 0) {
+    requestAnimationFrame(() => {
+      statusCarousel.scrollTo({ left: activeIdx * (statusCarousel.clientWidth + 12), behavior: "instant" });
+    });
+  }
 }
 
 function buildChartData(range) {
-  const triggers = allEvents.filter((e) => e.event === "PIR_TRIGGER");
+  const triggers = getFilteredEvents().filter((e) => e.event === "PIR_TRIGGER");
   const now = new Date();
 
   if (range === "today") {
@@ -347,8 +429,9 @@ function renderChart() {
 }
 
 function renderEventList() {
-  const recent = allEvents.slice(0, 50);
-  eventCountEl.textContent = `${allEvents.length} event${allEvents.length === 1 ? "" : "s"}`;
+  const filtered = getFilteredEvents();
+  const recent = filtered.slice(0, 50);
+  eventCountEl.textContent = `${filtered.length} event${filtered.length === 1 ? "" : "s"}`;
 
   if (recent.length === 0) {
     eventListEl.innerHTML = `<li class="empty-state">No events recorded yet.</li>`;
@@ -385,6 +468,24 @@ function startAutoRefresh() {
 }
 
 // Event Listeners
+statusCarousel.addEventListener("scroll", () => {
+  if (deviceSlides.length <= 1) return;
+  clearTimeout(scrollDebounceTimer);
+  scrollDebounceTimer = setTimeout(() => {
+    const slideStep = statusCarousel.clientWidth + 12;
+    const idx = Math.min(deviceSlides.length - 1, Math.max(0, Math.round(statusCarousel.scrollLeft / slideStep)));
+    const newDevice = deviceSlides[idx];
+    if (newDevice && newDevice !== selectedDevice) {
+      selectedDevice = newDevice;
+      carouselDots.querySelectorAll(".carousel-dot").forEach((dot, i) => {
+        dot.classList.toggle("active", i === idx);
+      });
+      renderChart();
+      renderEventList();
+    }
+  }, 60);
+});
+
 refreshBtn.addEventListener("click", fetchEvents);
 settingsBtn.addEventListener("click", openSettings);
 openSetupBtn.addEventListener("click", openSettings);
