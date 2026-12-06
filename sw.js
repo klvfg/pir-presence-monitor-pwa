@@ -1,4 +1,4 @@
-const CACHE_NAME = "pir-monitor-v2";
+const CACHE_NAME = "pir-monitor-v3";
 const ASSETS = [
   "./",
   "./index.html",
