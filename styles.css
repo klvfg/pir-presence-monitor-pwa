@@ -147,6 +147,57 @@ body {
   padding: 16px;
 }
 
+.status-carousel-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.status-carousel {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  gap: 12px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.status-carousel::-webkit-scrollbar {
+  display: none;
+}
+
+.status-slide {
+  flex: 0 0 100%;
+  scroll-snap-align: start;
+}
+
+.carousel-dots {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 12px;
+}
+
+.carousel-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: none;
+  background: var(--clear);
+  opacity: 0.45;
+  padding: 0;
+  cursor: pointer;
+  transition: width 0.2s ease, opacity 0.2s ease, background 0.2s ease;
+}
+
+.carousel-dot.active {
+  width: 18px;
+  background: var(--accent);
+  opacity: 1;
+}
+
 .status-card {
   display: flex;
   flex-direction: column;
